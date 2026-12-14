@@ -1,136 +1,129 @@
-# Build and publish a release
+# Rebuild and verify the v0.1.0 release
 
-This is a maintainer runbook. Community installers should use the
-[installation guide](../guides/install.md).
+The [release manifest](../../tooling/releases/v0.1.0.json) identifies the eight
+shipped images by name, size, SHA-256 and source path. These are **output**
+identities; the six hashes passed to the image builder below are **input**
+identities. For installation, use the [installation guide](../guides/install.md).
 
-## Inputs
+## What must already exist
 
-The release pipeline is intentionally hash-pinned. Downloaded APKs remain
-ignored under `artifacts/downloads/release-components/`; generated images
-remain ignored under `artifacts/build/`.
+- The build starts from retained T440W slot-B images, not a clean checkout or
+  an arbitrary SDK-34 GSI. [GSI preparation](prepare-gsi.md) explains the
+  upstream system and stock inputs. In [session 09](../findings/2026-11-01-09-physical-keypad-navigation.md),
+  [`build-keypad-profile.py`](../../tooling/scripts/build-keypad-profile.py)
+  took the signed system, ODM and both vbmetas from the display baseline,
+  each with its expected SHA-256, plus the historical keypad APK. Keep system
+  and `vbmeta_system_b` from that first build; take only ODM and top-level
+  vbmeta from the F1/F2 and early mainkeys correction. Today's keypad APK
+  cannot recreate that starting state.
+- [Session 10](../findings/2026-11-01-10-rooted-release-stack.md) produced
+  `init_boot_b-magisk.img` and `vbmeta_b-magisk.img` with
+  [`patch-magisk-init-boot.sh`](../../tooling/scripts/patch-magisk-init-boot.sh).
+  Its `--source` / `--expect-sha256` pair identifies the unpatched `init_boot_b`
+  (`07965eb937d7165a7b609e732d0b56ce9c43fbdb7d8e2e7f3b0859c1570373ec`);
+  `--vbmeta` / `--expect-vbmeta-sha256` identifies the corrected session-09
+  vbmeta (`e909b1735c3b1f1de342933735921124f7beee4fcfabe2ee06051fedaa574a90`).
+  The patcher runs Magisk 31.1 on a connected `armeabi-v7a` device with root
+  **adbd**, not just application root. For a host-only rebuild, supply the
+  verified pair. The patched init boot ships; its companion vbmeta is a
+  builder input, not the top-level vbmeta to ship.
+- Use a local, nonsynchronized build volume. Provide Python 3, Git, `javac`,
+  OpenSSL, `zip`, Android SDK platform 36 and Build Tools 36.0.0, and Docker.
+  C9 uses `linux/amd64` Temurin 17; the ext4/SELinux stages need the external
+  `t440w-tools:local` image with e2fsprogs and `secilc`. Its recipe and the
+  historical partition inputs are not in Git; `setup.sh` provisions neither.
 
-Prepare the host and components:
+## Build from the accepted inputs
 
-```bash
-tooling/scripts/setup.sh
-tooling/scripts/fetch-release-components.py
-tooling/scripts/build-c9-t440w.sh
-tooling/scripts/build-keypad-cursor.sh \
-  artifacts/build/keypad-actions-release-v3-a
-```
-
-The canonical component identities and source commits are in
-`tooling/release-components.json`.
-
-The image builders also require Android SDK tools and the local
-`t440w-tools:local` container used by the ext4/SELinux steps. That container is
-not yet defined by this repository; a new host cannot claim a reproducible
-build until its toolchain is independently reconstructed and recorded.
-
-## Build the candidate system set
-
-The current candidate starts from these accepted inputs:
-
-```bash
-tooling/scripts/build-rooted-release.py \
-  --system artifacts/build/keypad-profile-current/system_b-keypad.img \
-  --expect-system-sha256 d20e2c86bd2ac4bae24384f9a53ad68f872d5b1cd21a6c2dc5baad534a172112 \
-  --odm artifacts/build/keypad-profile-odm-correction/odm_b-keypad.img \
-  --expect-odm-sha256 2e66c8535449f239c180947a592434e452e3a979cfc89f8bf0ebe90433100c89 \
-  --vendor artifacts/build/vendor_b.img \
-  --expect-vendor-sha256 c0f59c061b67559c379c8b51df7e1a30545c30a24591cf436b47fcd557475bdb \
-  --vbmeta artifacts/build/rooted-release/magisk/vbmeta_b-magisk.img \
-  --expect-vbmeta-sha256 db7fb47c124352a03859e8ad16df17d0c37b54f31d40e031fb275800398dab00 \
-  --vbmeta-system artifacts/build/keypad-profile-current/vbmeta_system_b-keypad.img \
-  --expect-vbmeta-system-sha256 5bb155cde647c2d275ecdec48587c0e181aab44d9f7b55c4126f5bd39c31b44c \
-  --super-meta artifacts/build/android-lineage21-clean/super_meta_android.img \
-  --expect-super-meta-sha256 1fc97f04e3f50149295e9a082be9ae1901fa67451d742ab791372c59115ab725 \
-  --out-dir artifacts/build/rooted-release/candidate
-```
-
-The Magisk input was derived separately with
-`tooling/scripts/patch-magisk-init-boot.sh`, which requires the exact current
-`init_boot_b` and top-level vbmeta plus a rooted 32-bit ARM Android
-environment. Do not patch a filename selected by convention.
-
-The full-height display partition was built with
-`tooling/scripts/build-spi-driver-variant.py full-height-client` from the exact
-stock `vendor_dlkm_b`. The patcher rejects any `msm_drm.ko` other than SHA-256
-`39f972853c5acb061a3964a48cf6bf0ff375b55dc216e537c69e76c290755065`.
-
-The exact matching TCL 6.1 module source is unavailable. Shipping the binary
-patched GPL module therefore has an unresolved corresponding-source risk; the
-non-matching TCL 4.19/5.15 disclosures do not cure it.
-
-## Reproducibility gate
-
-Build into a local, non-synchronized output directory twice. Compare:
-
-- system and both release extents;
-- ODM;
-- super metadata;
-- `vbmeta_system_b`;
-- final top-level vbmeta.
-
-Every pair must be byte-identical. Record the accepted hashes in the session
-finding before packaging.
-
-Do not publish the monolithic system image; it duplicates the two flash
-extents and exceeds GitHub's per-asset limit. Never package backups, userdata,
-stock OTAs, untracked/private signing material, evidence captures, or absolute
-host paths. The tracked public AOSP test keys are required to reproduce this
-release and are not private trust anchors.
-
-## Package
-
-Commit and push the final documentation/tooling first. The packager refuses a
-dirty tree so the archived sources and sanitized manifest can name one exact
-commit. Then create the staging directory and metadata:
+From the repository root, fetch the [pinned components](../../tooling/release-components.json)
+and build the patched C9 and revision-3 keypad APKs at the builder's default paths:
 
 ```bash
-VERSION=vX.Y.Z
-.venv/bin/python tooling/scripts/package-release.py \
-  --output "artifacts/releases/$VERSION"
-
-.venv/bin/python tooling/scripts/install-release.py \
-  "artifacts/releases/$VERSION"
+tooling/scripts/setup.sh &&
+  tooling/scripts/fetch-release-components.py &&
+  tooling/scripts/build-c9-t440w.sh &&
+  tooling/scripts/build-keypad-cursor.sh artifacts/build/keypad-actions-release-v3-a
 ```
 
-The packager copies only the allowlisted image set, writes `SHA256SUMS`, a
-path-sanitized manifest, release notes, and a source/provenance archive. Review
-all generated text before upload.
+Build the [session-07 display image](../findings/2026-11-01-07-spi-full-height-client.md)
+separately. The SPI builder defaults to `artifacts/build/vendor_dlkm_b.img`
+(stock), `vbmeta_b.img` and `odm_b-dbg-patched.img` in that same directory.
+It patches only the recognized stock `msm_drm.ko`
+(`39f972853c5acb061a3964a48cf6bf0ff375b55dc216e537c69e76c290755065`).
+Use its `vendor_dlkm_b-full-height-client.img`, **not** its test vbmeta.
+The [driver reconstruction](../findings/2026-10-31-05-spi-driver-reconstruction.md)
+does not resolve the GPL corresponding-source gap: TCL's matching 6.1 source
+remains unavailable.
 
-## Publish with GitHub CLI
-
-Tag the clean source commit named by `release-manifest.json`:
+Run the current release builder twice from the same six inputs. It grows
+system by 256 MiB, embeds the pinned apps, rebuilds enforcing ODM, updates
+only the system and ODM AVB descriptors, and splits system for the slot-B map.
 
 ```bash
-git tag -a "$VERSION" -m "T440W Android 14 $VERSION"
-git push origin "$VERSION"
+set -e
+work=$(mktemp -d)
+tooling/scripts/build-spi-driver-variant.py full-height-client --out-dir "$work/spi"
+for pass in a b; do
+  tooling/scripts/build-rooted-release.py \
+    --system artifacts/build/keypad-profile-current/system_b-keypad.img \
+    --expect-system-sha256 d20e2c86bd2ac4bae24384f9a53ad68f872d5b1cd21a6c2dc5baad534a172112 \
+    --odm artifacts/build/keypad-profile-odm-correction/odm_b-keypad.img \
+    --expect-odm-sha256 2e66c8535449f239c180947a592434e452e3a979cfc89f8bf0ebe90433100c89 \
+    --vendor artifacts/build/vendor_b.img \
+    --expect-vendor-sha256 c0f59c061b67559c379c8b51df7e1a30545c30a24591cf436b47fcd557475bdb \
+    --vbmeta artifacts/build/rooted-release/magisk/vbmeta_b-magisk.img \
+    --expect-vbmeta-sha256 db7fb47c124352a03859e8ad16df17d0c37b54f31d40e031fb275800398dab00 \
+    --vbmeta-system artifacts/build/keypad-profile-current/vbmeta_system_b-keypad.img \
+    --expect-vbmeta-system-sha256 5bb155cde647c2d275ecdec48587c0e181aab44d9f7b55c4126f5bd39c31b44c \
+    --super-meta artifacts/build/android-lineage21-clean/super_meta_android.img \
+    --expect-super-meta-sha256 1fc97f04e3f50149295e9a082be9ae1901fa67451d742ab791372c59115ab725 \
+    --out-dir "$work/$pass"
+done
+for image in "$work/a/"*.img; do
+  cmp "$image" "$work/b/${image##*/}"
+done
 ```
 
-Create a draft pre-release and upload the staged assets:
+All seven images must compare equal. The two extents in order must reproduce
+the monolithic system (SHA-256 `4ff40137ded063ee728f0e1cf1bc4427d47e8f41c814321bf2b3cbd3f1539fcd`).
+Check each build manifest: only descriptor 12 in `vbmeta_system_b` and 21 in
+`vbmeta_b` changed. The tracked public AOSP test keys are not private trust
+anchors.
+
+## Select the shipped replacement, then package
+
+Session 10's `final-release-v2` carried the Manager installer outside scanned
+app directories and used keypad revision 2. Its display helper stopped after
+a minute. In [session 11](../findings/2026-11-01-11-release-display-regression.md),
+[`build-client-composition-odm.py`](../../tooling/scripts/build-client-composition-odm.py)
+took the session-10 ODM/vbmeta pair and their expected hashes. Its first
+persistent helper failed to execute; the corrected pass started from that
+failed pair and restored the `vendor_shell_exec` label. Neither control pair
+ships or feeds the final build. The full rebuild above embeds the corrected
+one-second helper and keypad 1.2/code 3, whose changed size avoids reuse of
+the old package manifest.
+
+Compare all eight payloads with the [manifest](../../tooling/releases/v0.1.0.json)
+before placing matching bytes at its `source` paths in a staging checkout:
+
+- `magisk/` supplies init boot; `spi-driver-tests/` supplies vendor-DLKM.
+- `final-release-v2/` supplies the unchanged system extent 0 and super metadata.
+- `replacement-display-v2-keypad-v3/` supplies extent 1, ODM and **both**
+  release vbmetas. Do not package the monolithic system or host build manifests.
+
+Package from the clean source commit. The packager is specific to v0.1.0;
+its output directory does not select a version. The installer invocation here
+only verifies staged assets and prints the plan; it does not contact a device.
 
 ```bash
-gh release create "$VERSION" \
-  --repo ambercaravalho/tcl-flip-4-android \
-  --title "T440W Android 14 $VERSION" \
-  --notes-file "artifacts/releases/$VERSION/RELEASE_NOTES.md" \
-  --prerelease --draft
-
-gh release upload "$VERSION" "artifacts/releases/$VERSION"/* \
-  --repo ambercaravalho/tcl-flip-4-android
+stage=$(mktemp -d)
+.venv/bin/python tooling/scripts/package-release.py --output "$stage" &&
+  .venv/bin/python tooling/scripts/install-release.py "$stage" &&
+  (cd "$stage" && shasum -a 256 -c SHA256SUMS)
 ```
 
-Inspect names and sizes with `gh release view`. Download `SHA256SUMS`, the
-sanitized manifest, and small image assets into a new temporary directory and
-hash them again. Publish only after remote verification:
-
-```bash
-gh release edit "$VERSION" \
-  --repo ambercaravalho/tcl-flip-4-android \
-  --draft=false --prerelease
-```
-
-Record the tag commit and final release URL in the handoff. A GitHub release is
-not accepted merely because upload commands returned success.
+For publication, tag the source commit named in `release-manifest.json`. Stage
+only the eight images and five generated metadata/source assets in a draft
+prerelease. Compare remote asset names, sizes and digests against the verified
+stage before publishing. The [corrected v0.1.0 prerelease](https://github.com/ambercaravalho/tcl-flip-4-android/releases/tag/v0.1.0)
+already exists; verifying a rebuild does not require replacing it.

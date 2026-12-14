@@ -1,19 +1,20 @@
 # Agent operating rules
 
-This repository researches full Android 14 bringup on the TCL Flip 4 5G
-(T440W). Device writes are high risk; evidence and recoverability take priority
-over completing a planned experiment.
+This repository supports installing, recovering and rebuilding Android 14 on
+the TCL Flip 4 5G (T440W). Evidence and recoverability take priority over
+completing a device experiment.
 
 ## Required reading
 
 Before proposing device actions, read:
 
-1. `docs/README.md`
-2. the latest relevant file in `docs/findings/`
+1. [the docs index and bring-up summary](docs/README.md)
+2. the latest relevant finding (including the pinned archive linked there)
 3. the applicable page in `docs/reference/`
 4. the applicable procedure in `docs/runbooks/`
 
-Do not use a compatibility index as the canonical source.
+Use the tracked release manifest for shipped hashes and ranges; session input
+hashes and intermediate read-backs are not release identities.
 
 ## Session discipline
 
@@ -54,5 +55,6 @@ Do not use a compatibility index as the canonical source.
 - Use paths under `artifacts/`, `evidence/`, and `tooling/`; do not recreate the
   former root-level directories.
 - Check prior disproven assumptions before repeating a display experiment.
-- Prepared SPI variants are controls, not confirmed fixes; satisfy the GSI
-  trace gate before flashing them.
+- Distinguish the shipped display pair from experimental controls. See the
+  [SPI evidence and trace gate](docs/reference/spi-display-path.md) before
+  proposing another driver variant.

@@ -26,23 +26,29 @@ METADATA_NAMES = {
     "SHA256SUMS",
 }
 SOURCE_PATHS = (
+    "AGENTS.md",
     "LICENSE",
     "NOTICE",
     "README.md",
+    "requirements.txt",
     "docs/README.md",
+    "docs/PATCHES.md",
     "device/t440w",
+    "docs/findings/SESSION_TEMPLATE.md",
     "docs/findings/2026-10-31-05-spi-driver-reconstruction.md",
     "docs/findings/2026-11-01-07-spi-full-height-client.md",
+    "docs/findings/2026-11-01-09-physical-keypad-navigation.md",
     "docs/findings/2026-11-01-10-rooted-release-stack.md",
     "docs/findings/2026-11-01-11-release-display-regression.md",
     "docs/guides",
-    "docs/reference/device-and-abi.md",
-    "docs/reference/release-components.md",
-    "docs/reference/spi-display-path.md",
+    "docs/reference",
     "docs/runbooks/backup-and-restore.md",
     "docs/runbooks/build-and-release.md",
     "docs/runbooks/flash-and-verify.md",
+    "docs/runbooks/prepare-gsi.md",
     "tooling/keypad-cursor",
+    "tooling/linux",
+    "tooling/vendor/edlclient",
     "tooling/patches/c9-v3.0.4-t440w.patch",
     "tooling/release-components.json",
     "tooling/releases/v0.1.0.json",
@@ -51,12 +57,18 @@ SOURCE_PATHS = (
     "tooling/scripts/build-c9-t440w.sh",
     "tooling/scripts/build-client-composition-odm.py",
     "tooling/scripts/build-keypad-cursor.sh",
+    "tooling/scripts/build-keypad-profile.py",
     "tooling/scripts/build-rooted-release.py",
     "tooling/scripts/build-spi-driver-variant.py",
+    "tooling/scripts/check-device.sh",
+    "tooling/scripts/edl",
+    "tooling/scripts/extract-partition.py",
+    "tooling/scripts/extract-range.py",
     "tooling/scripts/fetch-release-components.py",
     "tooling/scripts/install-release.py",
     "tooling/scripts/install-release.sh",
     "tooling/scripts/inspect_ext4.py",
+    "tooling/scripts/lp_extract.py",
     "tooling/scripts/lp_make.py",
     "tooling/scripts/package-release.py",
     "tooling/scripts/patch-magisk-init-boot.sh",
@@ -71,6 +83,7 @@ SOURCE_PATHS = (
     "tooling/tests",
     "tooling/tools/avb",
     "tooling/tools/mkbootimg",
+    "tooling/tools/setpermissive.c",
 )
 
 
@@ -266,7 +279,9 @@ def make_provenance(source_commit: str) -> str:
 The tagged repository at commit `{source_commit}` is the source for the T440W integration, release
 builders, keypad service, C9 patch, EDL wrapper changes, and binary display
 patch description. The release source archive contains the relevant tracked
-files with normalized metadata.
+files with normalized metadata. Use the tagged checkout to install or package
+a release: the source archive does not include Git history, partition images,
+or the proprietary signed programmer (`tooling/loader/flip-4-edl.bin`).
 
 ## Embedded components
 
@@ -306,21 +321,16 @@ def archive_filter(info: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 def iter_source_files() -> list[tuple[Path, str]]:
-    result: list[tuple[Path, str]] = []
-    for relative in SOURCE_PATHS:
+    # Only tracked files in the allowlist are publishable. A local SDK cache
+    # or signing file next to the sources must not enter the archive.
+    tracked = git_output(["ls-files", "-z", "--error-unmatch", "--", *SOURCE_PATHS])
+    result = []
+    for relative in sorted(tracked.rstrip("\0").split("\0")):
         source = resolve_source(relative)
-        if not source.exists():
-            raise SystemExit(f"error: source-bundle path missing: {relative}")
-        if source.is_file():
-            result.append((source, relative))
-            continue
-        for child in sorted(source.rglob("*")):
-            if not child.is_file():
-                continue
-            if "__pycache__" in child.parts or child.name == ".DS_Store":
-                continue
-            result.append((child, child.relative_to(REPO_ROOT).as_posix()))
-    return sorted(set(result), key=lambda item: item[1])
+        if source != REPO_ROOT / relative or not source.is_file():
+            raise SystemExit(f"error: expected a regular source file: {relative}")
+        result.append((source, relative))
+    return result
 
 
 def write_source_archive(destination: Path) -> None:

@@ -1,132 +1,67 @@
 # Device and userspace ABI reference
 
-## Identity
+## Release target and ABI
 
-- Device: TCL Flip 4 5G / Go Flip 5G, model T440W
-- Product/platform names: `gflip5gtmo`, `pitti_32go`
-- SoC HWID: `0x002980e100420071` (`MSM_ID 0x002980e1`)
-- EDL USB ID: `05c6:9008`
-- Storage: eMMC, 512-byte sectors, approximately 29.12 GiB
-  (61,079,552 sectors)
-- Layout: A/B with Virtual A/B and dynamic partitions in `super`
-- Reference unit active slot: B
+The TCL Flip 4 5G / Go Flip 5G (T440W) needs an **Android 14 / SDK 34 vanilla
+A/B `a64_bvN` GSI** (`arm32_binder64`), not `arm64`. The kernel is ARM64 with
+32-bit compatibility, but first-stage init and the vendor/ODM userspace are
+32-bit ARM; vendor VNDK and board API are 34.
 
-Evidence:
-[`2026-10-31-02-offline-groundwork.md`](../findings/2026-10-31-02-offline-groundwork.md)
-and [`CAPABILITIES.md`](../CAPABILITIES.md).
+The [v0.1.0 target](../../tooling/releases/v0.1.0.json) is product `gflip5gtmo`,
+platform `pitti_32go`, HWID `0x002980e100420071` (MSM ID `0x002980e1`), USB EDL
+`05c6:9008`. The reference unit has 61,079,552 512-byte eMMC sectors (29.12 GiB),
+Virtual A/B dynamic partitions in `super`, and active slot B.
 
-## ABI
+## What stays device-specific
 
-The kernel is 64-bit ARM64 with 32-bit compatibility enabled. First-stage init,
-vendor, and ODM userspace are 32-bit ARM and expose VNDK/API 34. The required
-GSI is therefore:
+The GSI supplies `system`, including `system_ext` and `product`. Keep
+`system_ext_b` and `product_b` zero-length in `super` metadata: otherwise
+first-stage init mounts stock KaiOS partitions over those directories.
+`boot`, `init_boot`, `vendor_boot`, `dtbo`, `vendor`, `odm`, `vendor_dlkm` and
+`system_dlkm` remain device-specific, not necessarily stock bytes: the release
+patches `init_boot_b` for Magisk and `odm_b`/`vendor_dlkm_b` for the T440W.
 
-- Android 14 / SDK 34
-- `a64` / `arm32_binder64`
-- A/B
-- vanilla (`a64_bvN`)
-
-An `arm64` userspace is not compatible merely because the kernel is ARM64.
-Evidence:
-[`2026-10-31-02-offline-groundwork.md`](../findings/2026-10-31-02-offline-groundwork.md).
-
-## Stock/GSI boundary
-
-The retained boot and hardware side is:
-
-- `boot`, `init_boot`, `vendor_boot`, `dtbo`
-- `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`
-
-The replaceable userspace side is:
-
-- `system`
-- `system_ext`
-- `product`
-
-For a GSI, `system_ext_b` and `product_b` must remain zero-length in `super`
-metadata so first-stage init does not mount stock KaiOS partitions over the
-copies inside the GSI.
-
-## SELinux compatibility
-
-Stock vendor policy references KaiOS/QTI `_34_0` types absent from a generic
-GSI. The preparation pipeline combines GSI and vendor CIL with
-`device/t440w/selinux/t440w_compat.cil`, writes a matching permissive
-`precompiled_sepolicy` to ODM, and supplies matching policy hashes.
-
-The kernel does not honor a SELinux permissive kernel-command-line switch, so
-the loaded policy must carry the permissive map during bringup.
+Stock vendor policy references KaiOS/QTI `_34_0` types absent from the GSI.
+Preparation merges their policies with [T440W compatibility declarations](../../device/t440w/selinux/t440w_compat.cil)
+and supplies ODM `precompiled_sepolicy` with matching hashes. The research
+bringup used a permissive map in that policy because a kernel-command-line
+switch did not work; the release runs **enforcing**.
+See the [archived ABI and partition analysis](https://github.com/ambercaravalho/tcl-flip-4-android/blob/509a9a584f4197740c0c86a067a3b94ac2af1458/docs/findings/2026-10-31-02-offline-groundwork.md).
 
 ## Physical input
 
-Stock KaiOS keylayout files contain names invalid to AOSP and several useful
-T440W scancodes are absent or conflicting in AOSP `Generic.kl`. The prepared
-ODM supplies valid device keylayouts, and the GSI's `Generic.kl` is corrected
-for:
+Stock KaiOS key names are not all valid in AOSP. The release supplies ODM
+device keylayouts and corrects `Generic.kl`. The validated mappings are:
 
-- `352` -> `DPAD_CENTER`
-- `48` -> `BACK`
-- `30` -> `ENVELOPE`
-- `138` -> `CONTACTS`
+- `352` → `DPAD_CENTER`, `48` → `BACK`, `30` → `ENVELOPE`, `138` → `CONTACTS`.
+- Matrix and PMIC `116` → `HOME WAKE`; softkeys `139`/`158` → inert `F1`/`F2`;
+  `231` stays `CALL`.
 
-The validated physical-keypad profile additionally maps:
+The `org.tclflip4.keypadcursor` accessibility service opens Messaging for
+`ENVELOPE` and delegates the `CONTACTS` cursor toggle to C9. C9 handles D-pad
+movement, center click and conditional page up/down. The [revision 3 fix](../findings/2026-11-01-11-release-display-regression.md)
+changed the APK's size as well as its version: PackageManager had reused a
+stale manifest at the same path, size and normalized timestamp.
 
-- matrix and PMIC `116` -> `HOME WAKE`;
-- left/right softkeys `139`/`158` -> inert `F1`/`F2`;
-- `231` remains `CALL`.
+Before framework startup, ODM sets `persist.sys.phh.mainkeys` and
+`qemu.hw.mainkeys` to `1` to omit the navigation bar. The latter property was
+absent after startup even though the inset was gone. Check the inset and the
+physical keypad, as in the [keypad validation](../findings/2026-11-01-09-physical-keypad-navigation.md).
 
-The version-code-3 `org.tclflip4.keypadcursor` AccessibilityService
-consumes the reserved keys needed for global behavior. `ENVELOPE` launches
-Messaging and `CONTACTS` delegates cursor toggle to C9. C9 supplies the cursor,
-D-pad movement, center click, and conditional page up/down behavior.
+## Release versus research debugging
 
-Revision 3 deliberately differs in byte length from revision 2. PackageManager
-can otherwise reuse a stale same-path manifest when two system APK revisions
-have equal size and normalized timestamps.
+The [rooted release](../findings/2026-11-01-10-rooted-release-stack.md) uses
+Magisk 31.1 in `init_boot_b`, not root adbd. ADB is authenticated, shell runs
+as UID 2000, and trace collection is off. Shell and unknown apps are denied
+root by default; an app needs an explicit Manager grant. Manager must be
+installed under `/data/app`, not as a system app.
 
-TrebleDroid's `vndk.rc` copies `persist.sys.phh.mainkeys` to
-`qemu.hw.mainkeys`. The ODM init hook sets both to `1` before framework startup
-to omit the unusable on-screen navigation bar. On the accepted final boot,
-`qemu.hw.mainkeys` was no longer visible after startup while the navigation-bar
-inset remained absent; post-boot validation must inspect the actual inset and
-physical panel rather than rely only on the late property value.
-
-Evidence:
-[`2026-11-01-09-physical-keypad-navigation.md`](../findings/2026-11-01-09-physical-keypad-navigation.md),
-[`2026-11-01-10-rooted-release-stack.md`](../findings/2026-11-01-10-rooted-release-stack.md),
-and
-[`2026-11-01-11-release-display-regression.md`](../findings/2026-11-01-11-release-display-regression.md).
-
-## Debugging caveat
-
-Do not infer root ADB from ODM input properties. On the clean GSI, the runtime
-was `ro.debuggable=0` and `service.adb.root=0` because `ro.debuggable` had
-already become read-only. See
-[`2026-11-01-02-clean-gsi-debugging.md`](../findings/2026-11-01-02-clean-gsi-debugging.md).
-
-The tested Lineage/crDroid GSI instead exposes `adbroot_service` and a
-**Rooted debugging** switch in Developer options. Enabling that switch through
-the system Settings UI produced root adbd, `service.adb.root=1`, and writable
-tracefs even though `ro.debuggable=0` and `ro.force.debuggable=0` remained
-unchanged. Shell cannot directly call `setEnabled()` because the service
-requires a system-UID caller.
-
-The stock `init_boot_b` ramdisk's
-`system/etc/ramdisk/build.prop` contains boot-image identity only, not either
-debug property. AOSP's separate `/force_debuggable` mechanism is gated on an
-unlocked/orange verified-boot state and is not activated by adding the marker
-to this locked/green device.
-
-Evidence:
-[`2026-11-01-03-gsi-adb-root.md`](../findings/2026-11-01-03-gsi-adb-root.md).
-
-## Accepted release security profile
-
-The rooted release uses an enforcing policy, authenticated non-root adbd, and
-Magisk 31.1 in patched `init_boot_b`. Unknown applications and ADB shell are
-denied by default; application root requires an explicit Manager grant.
-Manager itself must be installed under `/data/app`, not scanned as a system
-application. Trace collection is disabled in the final state.
-
-Evidence:
-[`2026-11-01-10-rooted-release-stack.md`](../findings/2026-11-01-10-rooted-release-stack.md).
+[ODM properties did not enable root ADB](https://github.com/ambercaravalho/tcl-flip-4-android/blob/509a9a584f4197740c0c86a067a3b94ac2af1458/docs/findings/2026-11-01-02-clean-gsi-debugging.md):
+`ro.debuggable` was already read-only. Stock `init_boot_b`'s ramdisk
+`system/etc/ramdisk/build.prop` contains identity, not debug settings, and
+AOSP's `/force_debuggable` marker requires an unlocked/orange boot state.
+On the [research Lineage/crDroid GSI](https://github.com/ambercaravalho/tcl-flip-4-android/blob/509a9a584f4197740c0c86a067a3b94ac2af1458/docs/findings/2026-11-01-03-gsi-adb-root.md),
+only a system-UID caller such as Settings could enable `adbroot_service`.
+With **Rooted debugging** on, adbd was root, `service.adb.root=1` and tracefs
+was writable even with `ro.debuggable=0` and `ro.force.debuggable=0`. Verify
+the live shell identity, `adb root` result and required permissions on each boot.
